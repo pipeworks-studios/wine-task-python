@@ -1,0 +1,5 @@
+# Copyright (c) 2026 Pipeworks Studios
+# All rights reserved.
+
+__pycache__/
+*.py[cod]

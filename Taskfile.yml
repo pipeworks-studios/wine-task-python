@@ -1,0 +1,26 @@
+# Copyright (c) 2026 Pipeworks Studios
+# All rights reserved.
+
+version: '3'
+
+vars:
+  ENGINE: '{{default "podman" .ENGINE}}'
+  IMAGE: '{{default "localhost/wine-task-python:local" .IMAGE}}'
+  PYTHON: '{{default "python" .PYTHON}}'
+
+tasks:
+  build:
+    desc: Build the Linux amd64 tools image locally
+    cmds:
+      - '{{.ENGINE}} build --platform linux/amd64 -t {{.IMAGE}} .'
+
+  test:
+    desc: Smoke-test an already built image (host Python >=3.11 required)
+    cmds:
+      - '{{.PYTHON}} tests/smoke.py --engine {{.ENGINE}} --image {{.IMAGE}}'
+
+  verify:
+    desc: Build and smoke-test locally, without publishing
+    cmds:
+      - task: build
+      - task: test
