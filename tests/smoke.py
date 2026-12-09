@@ -45,11 +45,8 @@ assert sys.version_info >= (3, 11)
 assert os.getuid() == 1000
 assert os.getcwd() == '/workspace'
 assert os.access('.', os.W_OK)
-assert os.environ['WINEARCH'] == 'win64'
-assert os.environ['WINEDEBUG'] == '-all'
-assert os.environ['WINEDLLOVERRIDES'] == 'winemenubuilder.exe=d'
+assert not {'WINEARCH', 'WINEDEBUG', 'WINEDLLOVERRIDES', 'WINEPREFIX'} & os.environ.keys()
 assert pathlib.Path('/proc/1/comm').read_text().strip() == 'tini'
-assert not list(pathlib.Path(os.environ['WINEPREFIX']).iterdir())
 assert not pathlib.Path.home().joinpath('.wine').exists()
 packages = subprocess.check_output(
     ['dpkg-query', '-W', '-f=${binary:Package} ${db:Status-Status}\\\\n'],
@@ -87,51 +84,47 @@ tasks:
         ))
         self.assertIn("TASK_PYTHON_OK", output)
 
-    def test_prefix_isolation_and_arbitrary_uid(self):
+    def test_caller_owned_state_and_arbitrary_uid(self):
         code = """
-import os, pathlib
-p = pathlib.Path(os.environ['WINEPREFIX'])
-assert p.is_absolute() and p.stat().st_uid == os.getuid()
-p.joinpath('writable').write_text('ok')
-assert not p.joinpath('system.reg').exists()
-print(p)
+import os, pathlib, tempfile
+assert 'WINEPREFIX' not in os.environ
+with tempfile.TemporaryDirectory(prefix='caller-state.') as directory:
+    p = pathlib.Path(directory)
+    assert p.stat().st_uid == os.getuid()
+    p.joinpath('writable').write_text('ok')
+    print(p)
 """
         first = self.successful(self.python(code))
         second = self.successful(self.python(code))
         self.assertNotEqual(first, second)
         self.successful(self.python(code, options=("--user", "12345:12345")))
 
-    def test_configurable_prefix_and_environment(self):
+    def test_environment_is_passed_through_without_setup_side_effects(self):
         self.successful(self.python("""
 import os, pathlib
 assert os.environ['WINEPREFIX'] == '/workspace/custom-prefix'
 assert os.environ['WINEDEBUG'] == '+timestamp'
 assert os.environ['WINEDLLOVERRIDES'] == ''
 p = pathlib.Path(os.environ['WINEPREFIX'])
-assert p.stat().st_uid == os.getuid()
-p.joinpath('writable').touch()
+assert not p.exists(), 'The tools image must not create application state'
 """, options=(
             "-e", "WINEPREFIX=/workspace/custom-prefix",
             "-e", "WINEDEBUG=+timestamp", "-e", "WINEDLLOVERRIDES=",
         )))
-        self.successful(self.python("""
-import os
-assert os.environ['WINEPREFIX'].startswith('/workspace/wine-prefix.')
-""", options=("-e", "TMPDIR=/workspace")))
-
-    def test_invalid_prefixes_fail_clearly(self):
-        result = run("true", options=("-e", "WINEPREFIX=relative"))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("absolute Linux path", result.stderr)
-        result = run("true", options=("-e", "WINEPREFIX=/usr/local"))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("writable and owned", result.stderr)
+        self.successful(run("true", options=("-e", "WINEPREFIX=relative")))
+        self.successful(run("true", options=("-e", "WINEPREFIX=/usr/local")))
 
     def test_headless_windows_x64_execution(self):
         code = r"""
-import os, pathlib, struct, subprocess
+import os, pathlib, struct, subprocess, tempfile
 os.environ.pop('DISPLAY', None)
 os.environ.pop('WAYLAND_DISPLAY', None)
+# Runtime policy belongs to this caller, not the generic image.
+prefix = tempfile.mkdtemp(prefix='wine-smoke.')
+os.environ.update(
+    WINEPREFIX=prefix, WINEARCH='win64', WINEDEBUG='-all',
+    WINEDLLOVERRIDES='winemenubuilder.exe=d',
+)
 # Cold prefix, no display server, no runtime networking or extra downloads.
 assert not pathlib.Path(os.environ['WINEPREFIX'], 'system.reg').exists()
 result = subprocess.run(

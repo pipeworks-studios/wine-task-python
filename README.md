@@ -30,7 +30,7 @@ podman build --platform linux/amd64 --build-arg TASK_VERSION=v3.42.1 -t localhos
 The Debian digest and Task version are pinned; Debian packages intentionally
 come from Bookworm's update/security repositories at build time, so builds are
 not byte-for-byte reproducible. Review and update the digest/tool pin regularly.
-Only the Dockerfile and entrypoint are allowed into the build context.
+Only the Dockerfile is allowed into the build context.
 
 ## Verify
 
@@ -49,7 +49,7 @@ task verify ENGINE=docker
 ```
 
 Tests cover Python/Task/Wine versions, arbitrary arguments, native and Windows
-exit codes, prefix isolation/ownership, arbitrary UIDs, configurable settings,
+exit codes, caller-owned state, arbitrary UIDs, environment passthrough,
 SIGTERM forwarding, and cold-prefix Windows x64 `cmd.exe` execution with no
 display or runtime network. Test containers have 2 CPUs, 2 GiB memory and no
 swap. No proprietary application is required or tested by this repository.
@@ -66,13 +66,15 @@ podman run --rm -v "$PWD:/workspace" localhost/wine-task-python:local wine /work
 ```
 
 For shell syntax, pass a shell explicitly: `sh -c 'command1 && command2'`.
-The entrypoint preserves argument boundaries and exit codes. Built-in `tini`
+There is no custom setup script. The entrypoint is only `tini`, which preserves
+argument boundaries and exit codes. Built-in `tini`
 forwards signals to the command's process group; an extra `--init` is unnecessary.
 
 The default user is `ci` (UID/GID 1000). Match the Linux workspace owner when
-needed, for example `--user "$(id -u):$(id -g)"`. Arbitrary numeric UIDs are
-supported without requiring a writable home directory. Mount permissions still
-need to allow that UID to write the project, cache and output directories.
+needed, for example `--user "$(id -u):$(id -g)"`. Native tools also support
+arbitrary numeric UIDs without requiring a writable home directory. Wine callers
+must provide suitable writable user state. Mount permissions still need to allow
+that UID to write the project, cache and output directories.
 
 On PowerShell, bind-mount syntax is `-v "${PWD}:/workspace"`, but a Windows-backed
 mount is **not** a supported working project/cache location for tools requiring
@@ -80,36 +82,33 @@ Linux filesystem semantics. Use storage inside the Linux VM instead. Jenkins
 Linux workspaces already provide Linux storage; no Windows-to-Linux copy is
 inherently required.
 
-### Wine runtime settings
+### Wine configuration belongs to the caller
 
-| Setting | Default |
-| --- | --- |
-| `WINEARCH` | `win64` (the supported architecture) |
-| `WINEDEBUG` | `-all` |
-| `WINEDLLOVERRIDES` | `winemenubuilder.exe=d` |
-| `WINEPREFIX` | New, empty, runtime-user-owned directory per entrypoint invocation |
-| `TMPDIR` | `/tmp` if unset; parent for the automatically created prefix |
+The image sets **no `WINE*` environment variables**, creates no Wine prefix,
+and does not validate application settings before running unrelated commands.
+Project wrappers or CI jobs own the architecture, logging, DLL overrides, prefix
+creation/cleanup, and isolation policy. Explicit environment variables pass
+through unchanged, including when Kubernetes executes commands in a running
+tools container.
 
-Override settings with `-e NAME=value`. The prefix is created but **not**
-initialized until Wine runs. No initialized root-owned prefix is baked in.
-Automatic prefixes are disposable with the container. For a persistent container,
-remove unused automatic prefixes after their commands finish.
-
-An explicit `WINEPREFIX` must be an absolute, writable Linux directory owned by
-the runtime UID. For several commands sharing a prefix, run them in one container
-shell, or choose an explicit path isolated to that build:
+For raw Wine execution with a fresh, caller-owned 64-bit prefix:
 
 ```sh
 podman run --rm --network=none \
   -v "$PWD:/workspace" \
-  -e WINEPREFIX=/workspace/.ci/wine-build-unique-id \
-  localhost/wine-task-python:local sh -c 'python --version && task build'
+  localhost/wine-task-python:local sh -c '
+    export WINEPREFIX="$(mktemp -d /tmp/wine-prefix.XXXXXXXX)"
+    export WINEARCH=win64 WINEDEBUG=-all
+    export WINEDLLOVERRIDES=winemenubuilder.exe=d
+    exec wine /workspace/tools/Tool.exe --help
+  '
 ```
 
-Replace the example ID with a unique build ID. Never concurrently share a Wine
-prefix across builds; do not put it on Windows-backed or read-only storage.
-`podman exec`/`docker exec` bypass the entrypoint, so set a suitable `WINEPREFIX`
-explicitly for Wine commands started that way.
+That example's prefix disappears with the container. A reusable project wrapper
+should manage its own lifetime. Never concurrently share a writable Wine prefix
+across builds; use an absolute, runtime-user-owned directory on writable Linux
+storage, not a Windows-backed or read-only mount. Running Wine without explicit
+settings uses Wine's own defaults, including its usual home-directory prefix.
 
 Headless command-line operation needs neither `DISPLAY` nor `WAYLAND_DISPLAY`.
 A fresh 64-bit prefix may report missing `syswow64/rundll32.exe`; that message

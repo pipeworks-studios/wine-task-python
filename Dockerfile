@@ -42,15 +42,9 @@ RUN set -eux; \
     wine --version
 
 COPY --from=task-install /usr/local/bin/task /usr/local/bin/task
-COPY container-entrypoint.sh /usr/local/bin/container-entrypoint
-RUN chmod 0755 /usr/local/bin/container-entrypoint
-
-ENV WINEARCH=win64 \
-    WINEDEBUG=-all \
-    WINEDLLOVERRIDES=winemenubuilder.exe=d
 
 USER ci
 WORKDIR /workspace
 
-ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/container-entrypoint"]
+ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
 CMD ["task", "--version"]

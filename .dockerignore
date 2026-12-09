@@ -4,4 +4,3 @@
 # Allowlist: no projects, credentials, proprietary tools, tests or outputs.
 **
 !Dockerfile
-!container-entrypoint.sh
